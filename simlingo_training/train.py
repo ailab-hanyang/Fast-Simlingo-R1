@@ -23,6 +23,12 @@ def main(cfg: TrainConfig):
     torch.set_float32_matmul_precision("high")
     pl.seed_everything(cfg.seed, workers=True)
 
+    if cfg.model.grpo_enabled and cfg.checkpoint is None and not (cfg.resume and cfg.resume_path):
+        raise ValueError('GRPO requires checkpoint=/path/to/sft/checkpoint or a GRPO resume checkpoint')
+    if cfg.model.grpo_enabled and cfg.resume and cfg.resume_path:
+        if not os.path.exists(hydra.utils.to_absolute_path(cfg.resume_path)):
+            raise FileNotFoundError(f'GRPO resume checkpoint not found: {cfg.resume_path}')
+
     # turn off wandb uploading when in debug mode
     if cfg.debug:
         os.environ["WANDB_MODE"] = "offline"

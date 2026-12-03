@@ -16,6 +16,7 @@ from hydra.utils import get_original_cwd
 
 
 from simlingo_training.models.adaptors.adaptors import DrivingAdaptor, LanguageAdaptor, WaypointInputAdaptor, AdaptorList
+from simlingo_training.models.grpo import DiffusionGRPO
 from simlingo_training.models.utils import summarise_losses
 from simlingo_training.utils.custom_types import (DrivingExample, DrivingInput,
                                                 DrivingLabel, DrivingOutput,
@@ -103,6 +104,22 @@ class DrivingModel(pl.LightningModule):
             self.tokenizer = self.processor.tokenizer
         else:
             self.tokenizer = self.processor
+
+        self.grpo_enabled = getattr(self, 'grpo_enabled', False)
+        if self.grpo_enabled:
+            if not driving.use_diffusion:
+                raise ValueError('GRPO requires the diffusion action expert')
+            driving.grpo = DiffusionGRPO(
+                driving.action_expert,
+                group_size=self.grpo_group_size,
+                eta=self.grpo_eta,
+                min_std=self.grpo_min_std,
+                clip_eps=self.grpo_clip_eps,
+                kl_beta=self.grpo_kl_beta,
+            )
+            # Action-only RL: keep VLM context, language, and reference fixed.
+            self.requires_grad_(False)
+            driving.action_expert.requires_grad_(True)
 
 
     def forward(self,
@@ -266,6 +283,13 @@ class DrivingModel(pl.LightningModule):
         return summarise_losses(loss_dict_only_losses), loss_logs
 
     def training_step(self, batch: DrivingExample, _batch_idx: int = 0):
+        if self.grpo_enabled:
+            loss, metrics = self.forward_grpo_loss(batch)
+            self.log_dict({f'train_grpo/{key}': value for key, value in metrics.items()},
+                          on_step=True, on_epoch=True, sync_dist=True, batch_size=batch.driving_input.camera_images.size(0))
+            self.log('train/loss', loss, on_step=True, on_epoch=True, prog_bar=True, sync_dist=True)
+            return {'loss': loss}
+
         output, loss_logs = self.forward_loss(batch)
         logs = output #.update(loss_logs)
         self.log_training_output(logs, "train")
@@ -275,8 +299,30 @@ class DrivingModel(pl.LightningModule):
 
         return {"loss": output.loss, "outputs": output}
 
+    def forward_grpo_loss(self, batch: DrivingExample):
+        # Frozen context; use the same teacher-forced prompts as SFT.
+        self.vision_model.eval()
+        self.language_model.eval()
+        self.wp_encoder.eval()
+        self.adaptors.language.eval()
+        driving = self.adaptors.driving
+        # The action expert has no dropout; matching modes avoids mixed-precision
+        # attention fast-path differences in policy/reference likelihoods.
+        driving.grpo.reference.train(driving.action_expert.training)
+        with torch.no_grad():
+            inputs = self.adaptors(batch)
+            features, _ = self.forward_model(batch.driving_input, inputs)
+            features = self.adaptors.split_outputs_by_adaptor(inputs, features)['driving']
+        return driving.grpo(driving.action_expert, features, driving.action_mask,
+                            driving._split_actions, driving._action_labels(batch.driving_label))
 
     def validation_step(self, batch: DrivingExample, _batch_idx: int = 0):
+        if self.grpo_enabled:
+            loss, metrics = self.forward_grpo_loss(batch)
+            self.log_dict({f'val_grpo/{key}': value for key, value in metrics.items()},
+                          on_epoch=True, sync_dist=True, batch_size=batch.driving_input.camera_images.size(0))
+            self.log('val/loss', loss, on_epoch=True, prog_bar=True, sync_dist=True)
+            return {'loss': loss}
         
         output, loss_logs = self.forward_loss(batch)
         logs = output #.update(loss_logs)
@@ -745,7 +791,7 @@ class DrivingModel(pl.LightningModule):
 
     def configure_optimizers(self):
         optimizer = AdamW(
-            self.parameters(),
+            (p for p in self.parameters() if p.requires_grad),
             lr=self.lr,
             weight_decay=self.weight_decay,
             betas=self.betas,

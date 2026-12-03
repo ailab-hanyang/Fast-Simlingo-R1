@@ -1,0 +1,17 @@
+# @package _global_
+defaults:
+  - simlingo_seed1
+  - _self_
+
+model:
+  grpo_enabled: true
+  use_diffusion_action_expert: true
+  lr: 1e-5
+  grpo_group_size: 4
+
+data_module:
+  batch_size: 2
+
+max_epochs: 5
+val_every_n_epochs: 1
+name: simlingo_grpo

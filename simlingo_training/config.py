@@ -38,6 +38,12 @@ class DrivingModelConfig:
     predict_route_as_wps: bool = True
     use_diffusion_action_expert: bool = True
     diffusion_steps: int = 10
+    grpo_enabled: bool = False
+    grpo_group_size: int = 4
+    grpo_eta: float = 0.5
+    grpo_min_std: float = 0.05
+    grpo_clip_eps: float = 0.2
+    grpo_kl_beta: float = 0.01
 
     _target_: str = "simlingo_training.models.driving.DrivingModel"
 

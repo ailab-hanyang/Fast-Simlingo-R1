@@ -6,6 +6,7 @@ import torch
 
 
 EXPERT_PREFIX = 'adaptors.driving.action_expert.'
+REFERENCE_PREFIX = 'adaptors.driving.grpo.reference.'
 LEGACY_PREFIXES = ('adaptors.driving.route_head.', 'adaptors.driving.speed_wps_head.')
 
 
@@ -36,6 +37,17 @@ def read_checkpoint(checkpoint):
 def load_model_checkpoint(model, checkpoint, *, warm_start=False):
     """Strict inference loading; only training may replace original action heads."""
     state = read_checkpoint(checkpoint)
+    driving = model.adaptors.driving
+    if warm_start and hasattr(driving, 'grpo'):
+        if not any(key.startswith(EXPERT_PREFIX) for key in state):
+            raise RuntimeError('GRPO requires a supervised diffusion expert checkpoint')
+        if not any(key.startswith(REFERENCE_PREFIX) for key in state):
+            # Initialize the fixed reference from the trained SFT expert, not random weights.
+            state = dict(state)
+            state.update({REFERENCE_PREFIX + key[len(EXPERT_PREFIX):]: value
+                          for key, value in list(state.items()) if key.startswith(EXPERT_PREFIX)})
+        model.load_state_dict(state, strict=True)
+        return
     if (warm_start
             and getattr(model.adaptors.driving, 'use_diffusion', False)
             and not any(key.startswith(EXPERT_PREFIX) for key in state)
