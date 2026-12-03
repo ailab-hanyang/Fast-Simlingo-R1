@@ -1,263 +1,230 @@
-# [CVPR'25, Highlight] SimLingo: Vision-Only Closed-Loop Autonomous Driving with Language-Action Alignment
+# Fast-Simlingo-R1
 
-<p align="center">
-  <h3 align="center">
-    <a href="https://arxiv.org/abs/2503.09594"> Paper</a> | <a href="https://www.youtube.com/watch?v=Mpbnz2AKaNA&t=15s">Video</a> | <a href="https://www.katrinrenz.de/simlingo/">Website</a> | <a href="https://huggingface.co/datasets/RenzKa/simlingo">Dataset</a> | <a href="https://huggingface.co/RenzKa/simlingo">Model</a> 
-  </h3>
-</p>
+**Physical AI 기반 설명 가능한 자율주행 Vision-Language-Action(VLA) 파운데이션 모델**
 
-[![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/carllava-vision-language-models-for-camera/carla-leaderboard-2-0-on-carla)](https://paperswithcode.com/sota/carla-leaderboard-2-0-on-carla?p=carllava-vision-language-models-for-camera)
-[![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/carllava-vision-language-models-for-camera/bench2drive-on-bench2drive)](https://paperswithcode.com/sota/bench2drive-on-bench2drive?p=carllava-vision-language-models-for-camera)
+Fast-Simlingo-R1은 한양대학교에서 [SimLingo](https://github.com/RenzKa/simlingo)(CVPR 2025)를 기반으로 효율적인 주행 궤적 생성, 언어-행동 정렬, Long-tail 주행 시나리오 강인성 확보를 목표로 개발하는 연구 프로젝트입니다. 2026년 NIPA 첨단 GPU 활용 지원 사업의 연구 방향에 따라 VLA 자율주행 파운데이션 모델을 개발하고 Closed-loop 시뮬레이션 및 Sim2Real 검증을 추진합니다.
 
-<p align="center" style="font-size:17px;">
-SimLingo is a Vision-Language-Action (VLA) model that achieves state-of-the-art driving performance on the CARLA Leaderboard and Bench2Drive, while simultaniously including language capabilities like VQA, commentary, and instruction following.
-</p>
+> **개발 현황:** 현재 저장소에는 Diffusion Action Expert와 오프라인 GRPO 후학습 코드가 구현되어 있습니다. Flow Matching, 교사 모델 기반 보상, 대규모 학습, Closed-loop 목표 성능 및 실차 검증은 향후 연구 과제이며, 현재 코드에서 검증된 성과가 아닙니다.
 
-<p align="center">
-  <img src="assets/simlingo_teaser.png">
-</p>
+## 연구 목표
 
+- **설명 가능한 자율주행:** 카메라 영상, 차량 상태, 내비게이션 정보, 언어 명령을 활용해 주행 상황을 이해하고 적절한 궤적을 생성합니다.
+- **효율적인 행동 생성:** 기존 Waypoint 회귀 헤드를 생성형 Action Expert로 대체하고, 반복적 Diffusion 대비 추론 지연을 줄이기 위한 Conditional Flow Matching을 연구합니다.
+- **Long-tail 강인성 향상:** Group Relative Policy Optimization(GRPO)을 적용하고 지도학습 정책과의 편차를 제한하여 주행 정책을 개선합니다.
+- **Closed-loop 검증:** CARLA/Bench2Drive 환경에서 주행 성능과 추론 지연을 평가하고, 통제된 환경에서 Sim2Real 검증을 추진합니다.
 
+## 모델 아키텍처
 
-This repository is based on [Carla Garage](https://github.com/autonomousvision/carla_garage) and includes the PDM-lite expert, data collection code, language label generation, dreaming data generation, training of the base and final model, and evaluation of closed-loop driving and the language capabilities.
+```mermaid
+flowchart LR
+    I[전방 카메라 영상] --> V[SimLingo VLM]
+    S[차량 속도 및 내비게이션] --> V
+    P[언어 프롬프트] --> V
+    V --> L[언어 응답]
+    V --> Q[Action Query Hidden States]
+    Z[Gaussian Noise] --> A[Diffusion Action Expert]
+    Q --> A
+    A --> R[경로 Waypoint 20개]
+    A --> W[속도 Waypoint 10개]
+    R --> C[기존 CARLA 제어기]
+    W --> C
+```
 
-## 6-minute summary <a name="summary"></a> 
+기본 백본은 Qwen2-0.5B 언어 모델과 InternViT-300M 이미지 인코더로 구성된 **InternVL2-1B**입니다. Action Expert는 VLM에서 생성된 Action Query Hidden States를 조건으로 사용하며, 정규화된 경로 및 속도 Waypoint 변위를 공동으로 복원합니다. 기본 구성은 양방향 Transformer Block 2개, Cosine Schedule을 적용한 Velocity-Prediction Diffusion, 10-step DDIM Sampling입니다. 복원된 변위를 누적하여 기존 SimLingo 제어기 및 평가 인터페이스와 호환되는 미터 단위 좌표를 생성합니다.
 
-[<img src="assets/thumbnail.png" width="100%">](https://youtu.be/Mpbnz2AKaNA?si=qdQfhGIwnCbtD2DQ)
+### 모델 구성
 
+| 모델 | 설명 | 구현 현황 |
+|---|---|---|
+| SimLingo Baseline | 기존 VLM 및 Waypoint 회귀 헤드 | 비교 실험 및 Warm-start 지원 |
+| Fast-Simlingo | Diffusion Action Expert를 결합한 SimLingo | 지도학습 및 추론 구현 |
+| Fast-Simlingo-R1 | GRPO로 Action Policy를 후학습한 Fast-Simlingo | 오프라인 후학습 및 추론 구현 |
+| Flow Matching 확장 | Conditional Flow Matching 및 Denoising Step Ablation | 연구 예정 |
 
-## News <a name="news"></a>
-- **`[2025/06/25]`** We released the simlingo model checkpoints and inference code.
-- **`[2025/05/26]`** We released the full dataset on huggingface.
-- **`[2025/05/08]`** Initial code release.
-- **`[2025/04/28]`** SimLingo is accepted to CVPR as a highlight paper.
+## GRPO 후학습
 
+Fast-Simlingo-R1은 지도학습된 Fast-Simlingo 체크포인트로 학습 대상 Action Expert와 동결된 Reference Action Expert를 초기화합니다. 이 단계에서는 VLM 및 Action Query를 동결합니다.
 
-## Contents
-1. [Setup](#setup)
-2. [Repository structure](#repository-structure)
-3. [Dataset download](#dataset-download)
-4. [Data Generation](#data-generation)
-    - [Driving Data](#driving-data)
-    - [Language Data](#language-data)
-    - [Dreamer Data](#dreamer-data)
-5. [Training](#training)
-6. [Evaluation](#evaluation)
-    - [Closed-loop driving/ Bench2Drive](#bench2drive)
-    - [Language eval](#language-eval)
-7. [Citations](#citations)
-   
-   
-## Setup
+1. 각 주행 컨텍스트에서 확률적 Diffusion Rollout을 통해 후보 궤적 4개를 생성합니다.
+2. 경로 및 속도 Waypoint의 정답 대비 거리 오차 `-(ADE + 0.5 × FDE)`를 평균하여 보상을 산출합니다.
+3. 동일 컨텍스트의 후보 그룹 내 보상을 정규화하여 상대적 Advantage를 계산합니다.
+4. Gaussian Reverse Transition의 Clipped Likelihood-Ratio 목적함수와 동결된 Reference Policy에 대한 KL Penalty를 사용해 정책을 최적화합니다.
+5. Rollout 그룹당 On-policy 업데이트를 1회 수행합니다. 추론 시에는 샘플링된 초기 노이즈를 조건으로 기존 DDIM Sampler를 사용합니다.
 
-Clone the repository, setup CARLA 0.9.15, and build the conda environment:
-```Shell
-git clone git@github.com:RenzKa/simlingo.git
-cd simlingo
-chmod +x setup_carla.sh
-./setup_carla.sh
+현재 구현은 **오프라인 궤적 기반 보상 Baseline**입니다. 아직 대규모 언어 모델을 보상 평가자로 사용하거나 최적화 과정에서 Closed-loop Rollout을 수집하지 않습니다. 향후 교사 모델 기반 보상, 언어-행동 일관성 및 Long-tail 주행 시나리오에 대한 연구를 진행할 예정입니다.
 
-# Create base environment
+## 시작하기
+
+### 실행 환경
+
+기존 SimLingo 개발 환경은 Linux, CARLA 0.9.15, PyTorch 2.2.0 및 CUDA GPU를 기준으로 합니다. 다중 GPU 학습에는 기본적으로 PyTorch Lightning과 DeepSpeed를 사용합니다.
+
+```bash
+git clone https://github.com/ailab-hanyang/Fast-Simlingo-R1.git
+cd Fast-Simlingo-R1
+
 conda env create -f environment.yaml
 conda activate simlingo
 
-# Install PyTorch separately to ensure correct CUDA version
+# 실행 환경에 맞는 CUDA 호환 빌드 설치
 pip install torch==2.2.0
-
-# Install flash-attn separately
 pip install flash-attn==2.7.0.post2
+
+export PYTHONPATH="$PWD:$PYTHONPATH"
 ```
 
-Before running the code, you will need to add the following paths to PYTHONPATH on your system:
-```Shell
-export CARLA_ROOT=/path/to/CARLA/root
-export WORK_DIR=/path/to/simlingo
-export PYTHONPATH=$PYTHONPATH:${CARLA_ROOT}/PythonAPI/carla
-export SCENARIO_RUNNER_ROOT=${WORK_DIR}/scenario_runner
-export LEADERBOARD_ROOT=${WORK_DIR}/leaderboard
-export PYTHONPATH="${CARLA_ROOT}/PythonAPI/carla/":"${SCENARIO_RUNNER_ROOT}":"${LEADERBOARD_ROOT}":${PYTHONPATH}
-```
+CARLA 평가를 위해 [CARLA 0.9.15](https://github.com/carla-simulator/carla/releases/tag/0.9.15) 및 추가 맵을 설치하거나 `setup_carla.sh`를 사용합니다. 시뮬레이터 설치 경로를 `CARLA_ROOT`에 지정하고 CARLA Python API를 `PYTHONPATH`에 추가합니다.
 
+### 데이터셋 및 사전학습 가중치
 
+- [SimLingo 데이터셋](https://huggingface.co/datasets/RenzKa/simlingo): 주행 궤적, VQA, 주행 설명(Commentary), Dreamer 어노테이션.
+- [기존 SimLingo 체크포인트](https://huggingface.co/RenzKa/simlingo): Baseline 평가 및 지도학습 Warm-start에 사용.
 
-## Repository structure
-The main structure of this repository is taken from [Carla Garage](https://github.com/autonomousvision/carla_garage). Please check it out for more detailed information.
+데이터셋을 `database/simlingo`에 압축 해제하고 기존 데이터로더의 구조에 맞춰 `database/bucketsv2_simlingo`에 Bucket 메타데이터(`buckets_paths.pkl`)를 준비합니다. 다른 저장소 상대 경로를 사용할 경우 `data_module.base_dataset.data_path`, `data_module.base_dataset.bucket_path`를 변경합니다. 학습 데이터셋과 모델 가중치는 저장소에 포함되어 있지 않습니다.
 
-**CARLA**: We have the `leaderboard_autopilot` and `scenario_runner_autopilot` folders for running data collection. The `leaderboard` and `scenario_runner` folder are currently mostly unused (they just contain the route files for evaluation) but can be used to run evaluation on the CARLA eval routes or longest6_v2 or other benchmarks (see [Carla Garage](https://github.com/autonomousvision/carla_garage)). The folder `Bench2Drive` (with its own leaderboard and scenario_runner folders) is used to run closed-loop eval on the Bench2Drive Benchmark. The `team_code` folder is used for all files to run closed-loop agents in carla (for the expert, simlingo and simlingo_base).
+## 모델 학습
 
-**Training**: `simlingo_base_training` and `simlingo_training` contain all files to run training. `simlingo_training` also contains the files to start the language evaluation.
+아래 예시는 Hydra 설정 오버라이드를 사용합니다. 체크포인트 예시 경로를 실제 파일 또는 디렉터리 경로로 변경해야 합니다. 추론 시 모델 설정 복원을 위해 각 학습 실행 디렉터리의 `.hydra/config.yaml`을 유지합니다.
 
-**Dataset**: Our dataset is stored in a folder called `database`.
+### 1. SimLingo Baseline 학습 (선택)
 
-
-
-## Dataset download
-You can find our dataset here: https://huggingface.co/datasets/RenzKa/simlingo
-The uploaded data contains the driving dataset, VQA, Commentary, and Dreamer labels.
-### Download the whole dataset using git with Git LFS
+기존 회귀 헤드 기반 Baseline을 학습합니다. 기존 SimLingo 체크포인트가 있다면 생략할 수 있습니다.
 
 ```bash
-# Clone the repository
-git clone https://huggingface.co/datasets/RenzKa/simlingo
-
-# Navigate to the directory
-cd simlingo
-
-# Pull the LFS files
-git lfs pull
+python -m simlingo_training.train \
+  experiment=simlingo_seed1 \
+  model.use_diffusion_action_expert=false \
+  gpus=8 name=simlingo_baseline
 ```
 
-### Download a single file with wget
+### 2. Fast-Simlingo: Action Expert 지도학습
+
+기존 SimLingo 체크포인트의 호환 가능한 VLM 및 Action Query 파라미터를 복원하고 새로운 Diffusion Head를 초기화합니다.
 
 ```bash
-# Download individual files (replace with actual file URLs from Hugging Face)
-wget https://huggingface.co/datasets/RenzKa/simlingo/resolve/main/[filename].tar.gz
+python -m simlingo_training.train \
+  experiment=simlingo_seed1 \
+  model.use_diffusion_action_expert=true \
+  model.diffusion_steps=10 \
+  checkpoint=/path/to/simlingo/pytorch_model.pt \
+  gpus=8 name=fast_simlingo
 ```
 
-### Extract to a single directory - please specify the location where you want to store the dataset
+지도학습 목적함수는 언어 Cross-Entropy Loss와 경로 및 속도 Diffusion Velocity-Prediction Loss로 구성됩니다. `checkpoint`를 생략하면 설정된 사전학습 VLM으로 초기화합니다. SLURM 실행 템플릿은 `train_simlingo_seed1.sh`를 참고합니다.
+
+### 3. Fast-Simlingo-R1: GRPO 후학습
+
+학습된 Fast-Simlingo Diffusion 체크포인트가 필요합니다. 기존 회귀 헤드 기반 SimLingo 체크포인트만으로는 GRPO를 시작할 수 없습니다.
+
 ```bash
-# Create output directory
-mkdir -p database/simlingo
-
-# Extract all archives to the same directory
-for file in *.tar.gz; do
-    echo "Extracting $file to database/simlingo/..."
-    tar -xzf "$file" -C database/simlingo/
-done
+python -m simlingo_training.train \
+  experiment=simlingo_grpo \
+  checkpoint=/path/to/fast_simlingo/checkpoints/epoch=013.ckpt \
+  gpus=8 name=fast_simlingo_r1
 ```
 
+| GRPO 하이퍼파라미터 | 기본값 |
+|---|---:|
+| Group Size | 4 |
+| Learning Rate | 1e-5 |
+| Stochastic DDIM Eta | 0.5 |
+| 최소 Transition 표준편차 | 0.05 |
+| Policy Clipping Epsilon | 0.2 |
+| Reference KL 계수 | 0.01 |
+| 학습 Epoch | 5 |
 
-## Dataset generation
-If you download our dataset from Huggingface, you don't need to follow any of the steps from this section.
-If you only want to perfrom closed-loop driving evaluation, there is no need to download our dataset.
+`model.grpo_group_size`, `model.lr`, `model.grpo_eta`, `model.grpo_min_std`, `model.grpo_clip_eps`, `model.grpo_kl_beta`, `max_epochs` 설정으로 기본값을 변경할 수 있습니다. 목적함수와 Rollout 구현은 `simlingo_training/models/grpo.py`에 있습니다.
 
-### Driving Data
+중단된 학습을 재개하려면 해당 실험 설정과 함께 `resume=true resume_path=/path/to/checkpoints/last.ckpt`를 사용합니다.
 
-This repository uses the open-source expert PDM-Lite from the paper [DriveLM](https://arxiv.org/abs/2312.14150) to generate the driving dataset. Most of the code for the data collection is taken from [Carla Garage](https://github.com/autonomousvision/carla_garage). However, we changed some hyperparameter and used the data_agent from DriveLM which saves the required auxiliary information during data collection which is needed to generate the VQA and commentary data.
+## 모델 평가
 
-**Generate driving data:** To re-generate the data, we provide a script for a SLURM cluster, which parallelizes data collection across many GPUs (2080ti in our case). First, adjust the paths etc. in lines 213-230 of [collect_dataset_slurm.py](collect_dataset_slurm.py). You can specify the SLURM partition in [partition.txt](partition.txt) and change it during runtime. [max_num_jobs.txt](max_num_jobs.txt) specifies how many parallel SLURM jobs are submitted. This can also be changed during runtime. The data collection is started via `sbatch 0_run_collect_dataset_slurm.sh`, which calls `collect_dataset_slurm.py`. 
-Increase the number in [max_num_jobs.txt](max_num_jobs.txt) once your setup works. 
+### 오프라인 추론
 
-**Dataset cleaning:** After the dataset is collected you can use `dataset_generation/delete_failed_runs.py` and `dataset_generation/delete_infraction_routes.py` to delete routes where the expert failed or carla crashed and the routes had to be restarted.
-
-**Route files:** The routes for data collection are stored in [data/simlingo](data/simlingo/). **Note:** These are different route files as used in the Carla Garage. To generate our route files, you can use the following script that generates our modified route files from the original Carla route files: `bash dataset_generation/split_route_files.sh`
-This splits the long training and validation route files provided by Carla into short routes with max 1 or 3 scenarios and balances and upsamples the scenarios.
-
-PDM-Lite uses a modified version of the CARLA leaderboard that exposes additional information about the scenarios and makes data collection easier. They can be found in the [leaderboard_autopilot](leaderboard_autopilot) and [scenario_runner_autopilot](scenario_runner_autopilot) folders.
-
-The dataset provided in this repository is not perfect. At some point while improving the model, you will likely need to collect an improved version.
-
-### Data buckets
-Our bucket file is included in the released dataset. Check out our Huggingface repo.
-If you want to generate your own buckets you can use the script `dataset_generation/data_buckets/carla_get_buckets.py`.
-
-### Language Data
-**VQA (DriveLM):** We use the script (with minor modifications) from [DriveLM](https://github.com/OpenDriveLab/DriveLM/tree/DriveLM-CARLA) to generate VQA labels. You can run `dataset_generation/language_labels/drivelm/carla_vqa_generator_main.py` to generate the VQA labels for your dataset. We used ChatGPT to augment the questions and answers. We provide the augmented templates, which we load during training in the folder [data/augmented_templates/drivelm_train_augmented_v2](data/augmented_templates/drivelm_train_augmented_v2). An example script to generate those augmented sentences can be found here: [dataset_generation/get_augmentations/gpt_augment_vqa.py](dataset_generation/get_augmentations/gpt_augment_vqa.py). **Note:** To be able to generate the VQA labels we save many auxiliary information of the simulator state during data collection. If you use a different dataset, it is likely that this labelling script does not work.
-
-**Commentary:** In this work we provide a new script to generate commentary labels. To generate commentary labels for your dataset, run `dataset_generation/language_labels/commentary/carla_commentary_generator_main.py`. We used ChatGPT to augment the questions and answers. We provide the augmented templates, which we load during training in the folder [data/augmented_templates/commentary_augmented.json](data/augmented_templates/commentary_augmented.json). Unfortunately, based on how the project evolved the augmentations were first done manually for subsentences and later merged. If helpful, we provide the subsentence level augmentationes [here](data/augmented_templates/commentary_subsentence.json) and the script to merge those to the final ones [here](dataset_generation/get_augmentations/commentary_merge_augmented.py). **Note:** To be able to generate the commentary labels, we save auxiliary information of the simulator state during data collection. If you use a different dataset, it is likely that this labelling script does not work.
-
-_File structure:_
-``` bash
-"image": # Path to RGB image
-"commentary": # Commentary string (not augmented)
-"commentary_template": # Commentary with placeholders for changing parts (e.g., object description, location). This is used to retrieve the augmentations.
-"cause_object_visible_in_image": # Whether the object that causes the expert actions is visible in the front view image. Could be used to filter samples where the commentary describes an action based on an object not visible.
-"cause_object": # Dictionary with attributes of the object causing the expert action.
-"cause_object_string": # Language description of the cause object (e.g., dark green car that is to the front)
-"scenario_name": # Name of the active CARLA scenario
-"placeholder": # Dictionary to be able to replace the placeholders in commentary_template.
+```bash
+python -m simlingo_training.eval \
+  experiment=simlingo_grpo \
+  checkpoint=/path/to/fast_simlingo_r1/checkpoints/epoch=004.ckpt \
+  eval_mode=Dreaming gpus=1 data_module.batch_size=4
 ```
 
-### Dreamer Data
-To improve the alignment of language and actions, we propose _Action Dreaming_ for which we provide a dataset with multiple different future trajectories given a language instruction. The language instructions cover a wide range of modes (e.g., speed changes, lane changes, object-centric navigation, crashes) with a label indicating whether the execution is allowed and safe or not. 
-To generate the labels, run `dataset_generation/dreamer_data/dreamer_generator.py`.
+`QA`, `commentary`, `Dreaming` 모드를 지원합니다. 저장된 Hydra 설정을 통해 모델 구조를 복원하며 PyTorch 가중치, Lightning 체크포인트, DeepSpeed ZeRO 디렉터리를 지원합니다. 생성된 원본 주행 궤적, 정답 궤적, 언어 응답은 학습 실행 디렉터리의 `predictions/`에 저장됩니다.
 
-_File structure:_
-``` bash
-category: # e.g. "target_speed", "stop", "faster", "crash", ...
-      "waypoints": # Dreaming waypoints
-      "route": # Dreaming path
-      "rgb_path": # Path to RGB image in dataset
-      "allowed": # Flag if execution is allowed.
-      "mode": # category
-      "info": # more information, e.g., about current, target, and final speed
-      "route_reasoning": # Language description about the route.
-      "dreamer_instruction": # Language instruction.
-      "instructions_templates": # Instruction with placeholders for changing parts (e.g., object description, location). This is used to retrieve the augmentations.
-      "templates_placeholders": # Dictionary to be able to replace the placeholders in commentary_template.
-      "dreamer_answer_safety": # Answer when safety mode is activated.
-      "safe_to_execute": # Flag if the instruction is safe to execute.
+### CARLA Closed-loop 평가
+
+1. `start_eval_simlingo.py`에서 체크포인트, CARLA 설치 경로, Route 파일, 저장소 경로 및 SLURM 설정을 지정합니다.
+2. 설정된 SLURM 환경에서 `python start_eval_simlingo.py`를 실행합니다.
+3. 평가 완료 후 `Bench2Drive/tools/merge_route_json.py`를 사용하여 Route별 평가 결과를 통합합니다.
+
+기존 `team_code/agent_simlingo.py`는 체크포인트 복원과 Diffusion Waypoint 인터페이스를 지원합니다. 모델 간 성능 비교에는 일관된 CARLA/Bench2Drive 공식 평가 프로토콜과 시뮬레이터 설정을 사용합니다.
+
+### 연구 성과 목표
+
+아래 수치는 **사업수행계획서에 명시된 비교 기준 및 목표치**이며, Fast-Simlingo-R1의 실측 성능이 아닙니다.
+
+| CARLA Closed-loop 평가 지표 | SimLingo 비교 기준 | 연구 목표 |
+|---|---:|---:|
+| Driving Score | 85.07 | ≥ 87.0 |
+| Success Rate (%) | 67.27 | ≥ 70.0 |
+| Efficiency | 259.23 | ≥ 250 |
+| Comfort | 33.67 | ≥ 33 |
+
+추가 평가 지표는 주행 궤적 ADE/FDE, 추론 지연, FPS, 시나리오별 성공률 및 Long-tail 강인성입니다. 통제된 환경에서 평시 주행 시나리오 10종과 Edge-case 시나리오 5종을 대상으로 Sim2Real 검증을 계획하며, 주행 성공률, 운전자 개입 횟수, 횡·종방향 Jerk 및 추론 시간을 평가 지표로 활용합니다.
+
+## 연구 로드맵
+
+- [x] SimLingo 호환 Conditional Diffusion Action Expert 구현
+- [x] Waypoint 지도학습 및 DDIM 추론 구현
+- [x] 동결된 SFT Reference와 KL 정규화를 적용한 오프라인 GRPO 구현
+- [x] 학습·오프라인 평가·CARLA 추론 체크포인트 연동
+- [ ] Conditional Flow Matching Action Expert 및 Denoising Step Ablation
+- [ ] 교사 모델 보상 및 Reward Function Ablation
+- [ ] 대규모 백본 Fine-tuning 및 벤치마크 성능 검증
+- [ ] 학습된 Fast-Simlingo 및 Fast-Simlingo-R1 체크포인트 공개
+- [ ] 통제된 환경에서 Sim2Real 검증 및 시연
+
+## 저장소 구조
+
+```text
+Fast-Simlingo-R1/
+├── simlingo_training/
+│   ├── models/
+│   │   ├── action_expert.py         # Conditional Diffusion Action Expert
+│   │   ├── grpo.py                  # 확률적 Rollout 및 GRPO 목적함수
+│   │   ├── checkpoint.py           # 체크포인트 로더 및 SFT Warm-start
+│   │   └── driving.py              # VLM, 학습 및 추론 통합
+│   ├── config/experiment/          # Baseline, SFT, GRPO 실험 설정
+│   ├── dataloader/                  # 주행 및 언어 데이터로더
+│   ├── train.py                    # 학습 진입점
+│   └── eval.py                     # 오프라인 추론 진입점
+├── simlingo_base_training/          # 기존 SimLingo-Base 학습
+├── team_code/                      # CARLA Agent 및 제어기
+├── Bench2Drive/                    # Closed-loop 벤치마크
+├── dataset_generation/             # 기존 데이터 생성 도구
+├── tests/                          # Diffusion 및 GRPO 통합 테스트
+└── start_eval_simlingo.py            # SLURM Closed-loop 평가 실행기
 ```
 
-## Training
-We provide code for the smaller model SimLingo-Base (previously CarLLaVA - without language capabilities) in the folder `simlingo_base_training` and for the full model SimLingo in `simlingo_training`. For the config managment we use hydra. The config parameters are defined in the `config.py` file and can be adjusted in the `.yaml` files inside the `config` folder. **Note:** You should double check if the paths to the dataset is correct.
+CPU 환경에서 경량 통합 테스트를 실행할 수 있습니다.
 
-We provide a SLURM script to start training: [train_simlingo_seed1.sh](train_simlingo_seed1.sh). This can be easily converted to a bash script to locally start the training. The entry file for training is [simlingo_training/train.py](simlingo_training/train.py).
-
-With the default config, the training logs to Wandb. Login is required. We also include a visualization callback that plots ground truth and predicted waypoints during training.
-
-
-## Evaluation
-
-The model file can be downloaded from huggingface: https://huggingface.co/RenzKa/simlingo.
-If you only want to perfrom closed-loop driving evaluation, there is no need to download our dataset.
-
-
-### Bench2Drive
-Bench2Drive is a CARLA benchmark proposed by the paper [Bench2Drive: Towards Multi-Ability Benchmarking of Closed-Loop End-To-End Autonomous Driving](https://arxiv.org/abs/2406.03877). It consists of 220 very short (~150m) routes split across all towns with 1 safety critical scenario in each route.
-Since it uses all towns for training, the methods have seen the test towns during training, so it can be considered a 'training' benchmark (reminiscent of level 4 driving).
-The benchmark also comes with a training dataset generated by the [Think2Drive](https://arxiv.org/abs/2402.16720) expert, but we use the open-source expert [PDM-Lite](https://arxiv.org/abs/2312.14150) that achieves better resuslts and can be adapted to collect the necessary labels to produce VQA, Commentary and Dreamer data.
-The benchmark and additional instructions can be found in the [Bench2Drive](Bench2Drive) folder.
-
-**Start eval:** Evaluation on a SLURM cluster can be run with [start_eval_simlingo.py](start_eval_simlingo.py). The config dictionary needs to be adjusted with the correct names and paths. Most things that need to be changed are marked with TODO tags in [start_eval_simlingo.py](start_eval_simlingo.py). 
-
-**Get results:** The script [Bench2Drive/tools/merge_route_json.py](Bench2Drive/tools/merge_route_json.py) can be used to obtain the final metrics after the evaluation is done. Make sure that all 220 routes are evaluated.
-
-The Bench2Drive folder is based on version 0.0.3 of the [Bench2Drive repository](https://github.com/Thinklab-SJTU/Bench2Drive). Please cite the [Bench2Drive paper](https://arxiv.org/abs/2406.03877) when using the benchmark.
-
-### Language eval
-NOTE: Files might get cleaned at some point in the future (maybe not, depending on my time). Since the dataset and model are a reproduction and not the original ones from the paper, numbers deviate slightly. However, conclusions drawn in the paper still hold. We will update the numbers shortly.
-
-Entry point for the language evaluation is [simlingo_training/eval.py](simlingo_training/eval.py). Please change the variable `eval_mode` to `QA`, `commentary` or `Dreaming`.
-Afterwards, to obtain the metrics you can run [simlingo_training/eval_metrics.py](simlingo_training/eval_metrics.py). For this you first need to specify an OpenAI key here: [simlingo_training/utils/gpt_eval.py](simlingo_training/utils/gpt_eval.py)
-
-
-## Citations
-If you find this repository useful, please consider giving us a star &#127775;.
-Please cite the following papers for the respective components of the repo:
-
-SimLingo:
-```BibTeX
-@InProceedings{Renz2025cvpr,
-  title={SimLingo: Vision-Only Closed-Loop Autonomous Driving with Language-Action Alignment},
-  author={Renz, Katrin and Chen, Long and Arani, Elahe and Sinavski, Oleg},
-  booktitle={Conference on Computer Vision and Pattern Recognition (CVPR)},
-  year={2025}
-}
+```bash
+python -m unittest discover -s tests -v
 ```
 
-PDM-Lite expert:
-```BibTeX
-@inproceedings{Sima2024ECCV,
-  title={DriveLM: Driving with Graph Visual Question Answering},
-  author={Chonghao Sima and Katrin Renz and Kashyap Chitta and Li Chen and Hanxue Zhang and Chengen Xie and Jens Beißwenger and Ping Luo and Andreas Geiger and Hongyang Li},
-  booktitle={Proc. of the European Conf. on Computer Vision (ECCV)},
-  year={2024}
-}
-```
+합성 컨텍스트 기반 학습, SFT-to-GRPO 체크포인트 복원, Gradient 업데이트 및 고정된 난수 시드 기반 Sampling을 검증합니다. 전체 GPU 학습 또는 시뮬레이터 검증을 대체하지는 않습니다.
 
-Bench2Drive benchmark:
+## 참고 연구 및 감사의 글
 
-```BibTeX
-@inproceedings{Jia2024NeurIPS,
-  title={Bench2Drive: Towards Multi-Ability Benchmarking of Closed-Loop End-To-End Autonomous Driving},
-  author={Xiaosong Jia and Zhenjie Yang and Qifeng Li and Zhiyuan Zhang and Junchi Yan},
-  booktitle={NeurIPS 2024 Datasets and Benchmarks Track},
-  year={2024}
-}
-```
+본 연구는 기존 SimLingo 구현 및 [CARLA Garage](https://github.com/autonomousvision/carla_garage), [Bench2Drive](https://github.com/Thinklab-SJTU/Bench2Drive)를 기반으로 개발되었습니다. 원저자와 오픈소스 연구 커뮤니티에 감사드립니다.
 
-## Other Resources
-- [tuPlan garage](https://github.com/autonomousvision/tuplan_garage) | [CARLA garage](https://github.com/autonomousvision/carla_garage) | [Survey on E2EAD](https://github.com/OpenDriveLab/End-to-end-Autonomous-Driving)
-- [DriveLM](https://github.com/OpenDriveLab/DriveLM/tree/main) | [PlanT](https://github.com/autonomousvision/plant) | [KING](https://github.com/autonomousvision/king) | [TransFuser](https://github.com/autonomousvision/transfuser) | [NEAT](https://github.com/autonomousvision/neat)
+- Renz et al., [SimLingo: Vision-Only Closed-Loop Autonomous Driving with Language-Action Alignment](https://arxiv.org/abs/2503.09594), CVPR 2025.
+- [π0.5: A Vision-Language-Action Model with Open-World Generalization](https://arxiv.org/abs/2504.16054), 2025.
+- Shao et al., [DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models](https://arxiv.org/abs/2402.03300), 2024 (GRPO).
+- Wang et al., [Alpamayo-R1: Bridging Reasoning and Action Prediction for Generalizable Autonomous Driving in the Long Tail](https://arxiv.org/abs/2511.00088), 2025.
+- Jia et al., [Bench2Drive: Towards Multi-Ability Benchmarking of Closed-Loop End-To-End Autonomous Driving](https://arxiv.org/abs/2406.03877), NeurIPS 2024.
 
+## 라이선스
+
+저장소 코드는 [Apache License 2.0](LICENSE)에 따라 배포되며, 포함된 외부 구성 요소에는 각각의 라이선스가 적용됩니다. 기존 SimLingo 데이터셋에는 별도의 [비상업적 데이터셋 라이선스](LICENCE_Dataset)가 적용됩니다. 사전학습 가중치 및 외부 의존성은 각각의 이용 조건을 따릅니다.
+
+**연구 목적으로만 사용 가능합니다.** 본 저장소는 실험적 자율주행 연구 플랫폼으로, 검증 또는 인증된 자율주행 시스템이 아닙니다. 모델 출력이 실제 도로에서의 안전한 주행을 보장하지 않습니다.
