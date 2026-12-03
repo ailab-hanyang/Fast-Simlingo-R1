@@ -158,30 +158,27 @@ python -m simlingo_training.eval \
 
 기존 `team_code/agent_simlingo.py`는 체크포인트 복원과 Diffusion Waypoint 인터페이스를 지원합니다. 모델 간 성능 비교에는 일관된 CARLA/Bench2Drive 공식 평가 프로토콜과 시뮬레이터 설정을 사용합니다.
 
-### 연구 성과 목표
+### 연구 성과 지표
 
-아래 수치는 **사업수행계획서에 명시된 비교 기준 및 목표치**이며, Fast-Simlingo-R1의 실측 성능이 아닙니다.
-
-| CARLA Closed-loop 평가 지표 | SimLingo 비교 기준 | 연구 목표 |
+| 평가 지표 | SimLingo 비교 기준 | 목표치 |
 |---|---:|---:|
-| Driving Score | 85.07 | ≥ 87.0 |
-| Success Rate (%) | 67.27 | ≥ 70.0 |
-| Efficiency | 259.23 | ≥ 250 |
-| Comfort | 33.67 | ≥ 33 |
+| Driving Score | 85.07 | 87.0 |
+| Success Rate (%) | 67.27 | 70.0 |
+| Efficiency | 259.23 | 250 이상 |
+| Comfort | 33.67 | 33 이상 |
 
-추가 평가 지표는 주행 궤적 ADE/FDE, 추론 지연, FPS, 시나리오별 성공률 및 Long-tail 강인성입니다. 통제된 환경에서 평시 주행 시나리오 10종과 Edge-case 시나리오 5종을 대상으로 Sim2Real 검증을 계획하며, 주행 성공률, 운전자 개입 횟수, 횡·종방향 Jerk 및 추론 시간을 평가 지표로 활용합니다.
+사업수행계획서 기준 목표치입니다. 추가 지표는 ADE/FDE, 추론 시간, FPS 및 시나리오별 주행 성공률이며, 모델별 실측값은 검증 후 확정합니다.
 
 ## 연구 로드맵
 
-- [x] SimLingo 호환 Conditional Diffusion Action Expert 구현
-- [x] Waypoint 지도학습 및 DDIM 추론 구현
-- [x] 동결된 SFT Reference와 KL 정규화를 적용한 오프라인 GRPO 구현
-- [x] 학습·오프라인 평가·CARLA 추론 체크포인트 연동
-- [ ] Conditional Flow Matching Action Expert 및 Denoising Step Ablation
-- [ ] 교사 모델 보상 및 Reward Function Ablation
-- [ ] 대규모 백본 Fine-tuning 및 벤치마크 성능 검증
-- [ ] 학습된 Fast-Simlingo 및 Fast-Simlingo-R1 체크포인트 공개
-- [ ] 통제된 환경에서 Sim2Real 검증 및 시연
+| 단계 | 주요 연구 내용 | 상태 |
+|---|---|---|
+| 1 | SimLingo 기반 모델 및 기존 체크포인트 연동 | 구현 완료 |
+| 2 | Fast-Simlingo Diffusion Action Expert 학습·추론 | 구현 완료 |
+| 3 | Fast-Simlingo-R1 GRPO 후학습 및 추론 | 구현 완료 |
+| 4 | CARLA Closed-loop 평가 인터페이스 | 구현 완료 |
+| 5 | Flow Matching 및 교사 모델 보상 고도화 | 연구 예정 |
+| 6 | 대규모 학습, 성능 평가 및 Sim2Real 검증 | 검증 예정 |
 
 ## 저장소 구조
 
