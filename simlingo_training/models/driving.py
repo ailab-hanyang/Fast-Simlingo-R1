@@ -54,6 +54,7 @@ class DrivingModel(pl.LightningModule):
         self.processor = processor
         
         self.prediction = {}
+        self.prediction_output_dir = None
         
         self.predict_language = True
         
@@ -81,6 +82,9 @@ class DrivingModel(pl.LightningModule):
             self.language_model.hidden_size, 
             speed_wps_mode=self.speed_wps_mode,
             predict_route_as_wps=self.predict_route_as_wps,
+            # Old saved Hydra configs do not include this field.
+            use_diffusion=getattr(self, 'use_diffusion_action_expert', False),
+            diffusion_steps=getattr(self, 'diffusion_steps', 10),
         )
 
         self.adaptors = AdaptorList(
@@ -117,6 +121,8 @@ class DrivingModel(pl.LightningModule):
         
         if driving_input is not None:
             adaptor_dict = self.adaptors(example, inference=True)
+
+        if self.predict_language:
             adaptor_dict = self.vision_model.image_encoder.replace_placeholder_tokens(
                     adaptor_dict = adaptor_dict,
                     pixel_values = driving_input.camera_images,
@@ -127,12 +133,10 @@ class DrivingModel(pl.LightningModule):
             input_embeds_all = adaptor_dict["language_inputs"]
             attention_masks = adaptor_dict['language_inputs_mask']
 
-
-        if self.predict_language:
             # per batch item because of padding
             for b_idx, (input_embed, attention_mask) in enumerate(zip(input_embeds_all, attention_masks)):
-                input_embed = input_embed.unsqueeze(0)
-                attention_mask = attention_mask.unsqueeze(0)
+                input_embed = input_embed[attention_mask.bool()].unsqueeze(0)
+                attention_mask = torch.ones_like(input_embed[:, :, 0], dtype=torch.bool)
                 if self.language_model.variant == 'OpenGVLab/InternVL2-4B':
                     eos = self.tokenizer.added_tokens_encoder['<|end|>']
                 elif self.language_model.variant == 'OpenGVLab/InternVL2-2B':
@@ -176,7 +180,7 @@ class DrivingModel(pl.LightningModule):
                 self.language.append(self.tokenizer.batch_decode(sampled_tokens, skip_special_tokens=True)[0])
         else:
             # single forward pass same as during training so we can use the same function
-            features = self.forward_model(driving_input, adaptor_dict)
+            features, _ = self.forward_model(driving_input, adaptor_dict, inference=True)
             outputs_by_adaptor = self.adaptors.split_outputs_by_adaptor(adaptor_dict, features)
             predictions = self.adaptors.driving.get_predictions(outputs_by_adaptor['driving'])
 
@@ -191,8 +195,9 @@ class DrivingModel(pl.LightningModule):
                       driving_input: DrivingInput, 
                       adaptor_dict: Dict, 
                       driving_labels: DrivingLabel = None,
+                      inference: bool = False,
                     #   language_embeds: Tensor = None
-                      ) -> Tensor:
+                      ) -> Tuple[Tensor, Tensor]:
         """
         Forward model conditioned on the given driving input.
         """
@@ -200,7 +205,7 @@ class DrivingModel(pl.LightningModule):
         adaptor_dict = self.vision_model.image_encoder.replace_placeholder_tokens(
             adaptor_dict = adaptor_dict,
             pixel_values = driving_input.camera_images,
-            placeholder_values = driving_input.prompt.placeholder_values,
+            placeholder_values = (driving_input.prompt_inference if inference else driving_input.prompt).placeholder_values,
             wp_encoder = self.wp_encoder,
         )
 
@@ -286,23 +291,25 @@ class DrivingModel(pl.LightningModule):
         run_ids = decode_uint8(batch.run_id)
         
         speed_wps, route, language = self.forward(batch, return_language=True)
+        raw_route = route.detach().float().cpu()
 
         self.num_route_points = 20
         route_equal = []
         for i in range(len(route)):
-            route_equal.append(self.equal_spacing_route(route[i].cpu()))
-        route_equal = torch.tensor(route_equal)
-        route = route_equal.to(route.device)
+            route_equal.append(self.equal_spacing_route(raw_route[i]))
+        route = torch.as_tensor(np.stack(route_equal), dtype=torch.float32)
         
         
-        route_gt = batch.driving_label.path
-        speed_wps_gt = batch.driving_label.waypoints
+        route_gt = batch.driving_label.path.detach().float().cpu()
+        speed_wps_gt = batch.driving_label.waypoints.detach().float().cpu()
+        speed_wps = speed_wps.detach().float().cpu()
         language_gt = batch.driving_label.answer.language_string
         
         if len(self.prediction) == 0:
             self.prediction = {
                 "waypoints": [speed_wps],
                 "route": [route],
+                "route_raw": [raw_route],
                 "language": language,
                 "waypoints_gt": [speed_wps_gt],
                 "route_gt": [route_gt],
@@ -315,6 +322,7 @@ class DrivingModel(pl.LightningModule):
         else:
             self.prediction["waypoints"].append(speed_wps)
             self.prediction["route"].append(route)
+            self.prediction["route_raw"].append(raw_route)
             self.prediction["language"].extend(language)
             self.prediction["waypoints_gt"].append(speed_wps_gt)
             self.prediction["route_gt"].append(route_gt)
@@ -342,15 +350,30 @@ class DrivingModel(pl.LightningModule):
         return interp_points
 
     def on_predict_epoch_end(self) -> None:    
-
+        if not self.prediction:
+            return
         repo_path = get_original_cwd()
 
         if self.trainer.ckpt_path is not None:
             ckpt_path = Path(self.trainer.ckpt_path).parent.parent
         else:
             ckpt_path = Path(f'{repo_path}/outputs/{self.language_model.variant}')
-        save_prediction_path = ckpt_path / "predictions"
+        save_prediction_path = self.prediction_output_dir or ckpt_path / "predictions"
         save_prediction_path.mkdir(exist_ok=True, parents=True)
+
+        # Save unmodified sampled actions alongside equal-spaced routes used by metrics.
+        action_path = save_prediction_path / f'action_predictions_rank_{self.local_rank}.pt'
+        if action_path.exists():
+            stamp = datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+            action_path = save_prediction_path / f'action_predictions_rank_{self.local_rank}_{stamp}.pt'
+        torch.save({
+            'speed_wps': torch.cat(self.prediction['waypoints']),
+            'route': torch.cat(self.prediction['route_raw']),
+            'speed_wps_gt': torch.cat(self.prediction['waypoints_gt']),
+            'route_gt': torch.cat(self.prediction['route_gt']),
+            'path': self.prediction['path'],
+            'language': self.prediction['language'],
+        }, action_path)
         
         samples_cot = [i for i, l in enumerate(self.prediction["prompt"]) if "What should the ego do next?" in l]
         samples_qa = [i for i, l in enumerate(self.prediction["prompt"]) if "Q:" in l]
@@ -361,6 +384,8 @@ class DrivingModel(pl.LightningModule):
             # sort by templates
             sorted_samples = {} # question: {answer: [language, language_gt]}
             for qa_template, language_sample in zip(self.prediction["qa_templates"], language):
+                if qa_template is None:
+                    continue
                 question = qa_template[0]
                 answer = qa_template[1]
                 if question not in sorted_samples:
@@ -388,6 +413,9 @@ class DrivingModel(pl.LightningModule):
             with open(save_path_tmp, "w") as f:
                 json.dump(language_samples, f, indent=4)
             
+        if not any(info is not None for info in self.prediction['eval_infos']):
+            return  # QA/commentary datasets have no dreaming metrics.
+
         route_preds = self.prediction["route"]
         route_preds = torch.cat(route_preds, dim=0)
         route_gt = self.prediction["route_gt"]

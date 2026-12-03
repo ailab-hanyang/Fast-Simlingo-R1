@@ -35,6 +35,7 @@ from transformers import AutoConfig, AutoProcessor
 import scenario_logger
 import team_code.transfuser_utils as t_u
 from scenario_logger import ScenarioLogger
+from simlingo_training.models.checkpoint import checkpoint_run_dir, load_model_checkpoint
 from simlingo_training.utils.custom_types import DrivingInput, LanguageLabel
 from simlingo_training.utils.internvl2_utils import build_transform, dynamic_preprocess
 from team_code.config_simlingo import GlobalConfig
@@ -89,9 +90,6 @@ class LingoAgent(autonomous_agent.AutonomousAgent):
         self.DrivingInput = {}
         self.config = GlobalConfig()
 
-        if self.config.eval_route_as == -1:
-            self.config.eval_route_as = self.model.route_as
-
         self.last_command = -1
         self.last_command_tmp = -1
         self.user_command = None
@@ -145,11 +143,14 @@ class LingoAgent(autonomous_agent.AutonomousAgent):
         self.route_planner_min_distance = 7.5
 
         #load config from .hydra folder
-        self.config_load_path = Path(self.config_path).parent.parent.parent / '.hydra' / 'config.yaml'
+        run_dir = checkpoint_run_dir(self.config_path)
+        self.config_load_path = run_dir / '.hydra' / 'config.yaml'
         with open(self.config_load_path, 'r') as file:
             cfg = OmegaConf.load(file)
         self.cfg = cfg
         self.cfg.model.vision_model.use_global_img = cfg.data_module.use_global_img
+        if self.config.eval_route_as == -1:
+            self.config.eval_route_as = cfg.data_module.base_dataset.route_as
     
         processor = AutoProcessor.from_pretrained(cfg.model.vision_model.variant, trust_remote_code=True)
         if 'tokenizer' in processor.__dict__:
@@ -162,17 +163,21 @@ class LingoAgent(autonomous_agent.AutonomousAgent):
         cache_dir = f"pretrained/{(cfg.model.vision_model.variant.split('/')[1])}"
         default_dtype = torch.get_default_dtype()
         torch.set_default_dtype(torch.bfloat16)
-        self.model = hydra.utils.instantiate(
-                cfg.model,
-                cfg_data_module=cfg.data_module,
-                processor=processor,
-                cache_dir=cache_dir,
-                _recursive_=False
-            ).to(self.device)
-        torch.set_default_dtype(default_dtype)
-        self.model.load_state_dict(torch.load(self.config_path))
-        self.iter = self.config_path.split("epoch=")[-1].split("/")[0]
-        self.session = self.config_path.split("/")[-4]
+        try:
+            self.model = hydra.utils.instantiate(
+                    cfg.model,
+                    cfg_data_module=cfg.data_module,
+                    processor=processor,
+                    cache_dir=cache_dir,
+                    _recursive_=False
+                ).to(self.device)
+        finally:
+            torch.set_default_dtype(default_dtype)
+        load_model_checkpoint(self.model, self.config_path)
+        self.model.eval()
+        checkpoint = Path(self.config_path)
+        self.iter = (checkpoint.parent.name if checkpoint.name == 'pytorch_model.pt' else checkpoint.name).split('epoch=')[-1]
+        self.session = run_dir.name
         
         self.T = 1
         self.stuck_detector = 0

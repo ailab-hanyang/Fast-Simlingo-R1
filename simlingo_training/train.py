@@ -5,7 +5,6 @@ from omegaconf import OmegaConf
 import torch
 import wandb
 
-from deepspeed.utils.zero_to_fp32 import get_fp32_state_dict_from_zero_checkpoint
 import pytorch_lightning as pl
 from pytorch_lightning import Trainer
 from pytorch_lightning.callbacks import LearningRateMonitor, ModelSummary, ThroughputMonitor
@@ -16,6 +15,7 @@ from simlingo_training.utils.logging_project import setup_logging, sync_wandb
 
 from simlingo_training.config import TrainConfig
 from simlingo_training.callbacks.visualise import VisualiseCallback
+from simlingo_training.models.checkpoint import load_model_checkpoint
 
 
 @hydra.main(config_path=f"config", config_name="config", version_base="1.1")
@@ -50,25 +50,18 @@ def main(cfg: TrainConfig):
         )
 
     if cfg.checkpoint is not None:
-        if os.path.isdir(cfg.checkpoint):
-            state_dict = get_fp32_state_dict_from_zero_checkpoint(cfg.checkpoint)
-        else:
-            state_dict = torch.load(cfg.checkpoint, map_location="cpu")
-        model.load_state_dict(state_dict)
+        load_model_checkpoint(model, hydra.utils.to_absolute_path(cfg.checkpoint), warm_start=True)
 
         
     # print config
     print(OmegaConf.to_yaml(cfg))
     os.environ["WANDB_DISABLE_CODE"] = "True"
     
-    if cfg.overfit > 0:
-        overfit = cfg.overfit
-        
     # setup logging
     setup_logging(cfg)
 
     # resume training
-    resume_path = cfg.resume_path
+    resume_path = hydra.utils.to_absolute_path(cfg.resume_path) if cfg.resume_path else None
     resume_wandb = False
 
     # if folder for this experiment does not exist set resume to true
@@ -127,7 +120,7 @@ def main(cfg: TrainConfig):
         callbacks.append(lr_monitor)
     
     print(f"Number of GPUS: {cfg.gpus}")
-    overfit = 0
+    overfit = cfg.overfit
     
     if cfg.gpus >= 1:
         trainer = Trainer(

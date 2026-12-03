@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from simlingo_training.models.action_expert import DiffusionActionExpert
 from simlingo_training.utils.custom_types import DrivingExample
 
 
@@ -99,10 +100,15 @@ class DrivingAdaptor(nn.Module):
                 mlp_dim=256, 
                 predict_route_as_wps=False, 
                 speed_wps_mode=False,
+                use_diffusion=False,
+                diffusion_steps=10,
             ):
         super().__init__()
         self.heads = {}
         self.order = []
+        self.queries = {}
+        self.sizes = {}
+        self.use_diffusion = use_diffusion
 
         self.speed_wps_mode = speed_wps_mode
         self.predict_route_as_wps = predict_route_as_wps
@@ -110,13 +116,14 @@ class DrivingAdaptor(nn.Module):
         if predict_route_as_wps:
             self.future_waypoints = 20
             self.query_embeds_wps = nn.Parameter(0.02 * torch.randn((1, self.future_waypoints, hidden_size)))
-            self.route_head = nn.Sequential(
-                nn.Linear(hidden_size, mlp_dim*2), nn.SiLU(True),nn.Linear(mlp_dim*2, mlp_dim), nn.SiLU(True), nn.Linear(mlp_dim, 2, bias=False)
-            )
+            if not use_diffusion:
+                self.route_head = nn.Sequential(
+                    nn.Linear(hidden_size, mlp_dim*2), nn.SiLU(True),nn.Linear(mlp_dim*2, mlp_dim), nn.SiLU(True), nn.Linear(mlp_dim, 2, bias=False)
+                )
+                self.heads['route'] = self.route_head
             
             self.queries = {'route': self.query_embeds_wps}
             self.sizes = {'route': self.future_waypoints}
-            self.heads["route"] = self.route_head
             self.order.append('route')
 
         if speed_wps_mode == '2d':
@@ -127,13 +134,54 @@ class DrivingAdaptor(nn.Module):
             raise ValueError(f"speed_wps_mode must be '1d' or '2d', not {speed_wps_mode}")
         self.future_speed_waypoints = 10 #TODO: read from config
         self.query_embeds_speed = nn.Parameter(0.02 * torch.randn((1, self.future_speed_waypoints, hidden_size)))
-        self.speed_wps_head = nn.Sequential(
-                nn.Linear(hidden_size, mlp_dim), nn.SiLU(True), nn.Linear(mlp_dim, dim, bias=False)
-            )
-        self.heads["speed_wps"] = self.speed_wps_head
+        if not use_diffusion:
+            self.speed_wps_head = nn.Sequential(
+                    nn.Linear(hidden_size, mlp_dim), nn.SiLU(True), nn.Linear(mlp_dim, dim, bias=False)
+                )
+            self.heads['speed_wps'] = self.speed_wps_head
         self.queries['speed_wps'] = self.query_embeds_speed
         self.sizes['speed_wps'] = self.future_speed_waypoints
         self.order.append('speed_wps')
+
+        if use_diffusion:
+            self.action_expert = DiffusionActionExpert(hidden_size, sum(self.sizes.values()), steps=diffusion_steps)
+            self.action_scale = 2.0  # Normalize per-waypoint displacement in meters.
+            mask = torch.ones(1, sum(self.sizes.values()), 2, dtype=torch.bool)
+            if dim == 1:
+                mask[:, -self.future_speed_waypoints:, 1] = False
+            self.register_buffer('action_mask', mask, persistent=False)
+
+    def _split_actions(self, actions: Tensor) -> Dict[str, Tensor]:
+        chunks = actions.split([self.sizes[name] for name in self.order], dim=1)
+        predictions = {}
+        for name, chunk in zip(self.order, chunks):
+            if name == 'speed_wps' and self.speed_wps_mode == '1d':
+                chunk = chunk[..., :1]
+            predictions[name] = (chunk * self.action_scale).cumsum(dim=1)
+        return predictions
+
+    def _action_labels(self, label) -> Dict[str, Tensor]:
+        labels = {}
+        if self.predict_route_as_wps:
+            labels['route'] = label.path[:, :self.future_waypoints]
+        speed = label.waypoints[:, :self.future_speed_waypoints]
+        if self.speed_wps_mode == '1d' and speed.size(-1) != 1:
+            deltas = torch.diff(speed, dim=1, prepend=torch.zeros_like(speed[:, :1]))
+            speed = deltas.norm(dim=-1, keepdim=True).cumsum(dim=1)
+        labels['speed_wps'] = speed
+        return labels
+
+    def _pack_actions(self, labels: Dict[str, Tensor]) -> Tensor:
+        chunks = []
+        for name in self.order:
+            points = labels[name]
+            if points.size(1) != self.sizes[name]:
+                raise ValueError(f"Expected {self.sizes[name]} {name} waypoints, got {points.size(1)}")
+            deltas = torch.diff(points, dim=1, prepend=torch.zeros_like(points[:, :1]))
+            if deltas.size(-1) == 1:
+                deltas = F.pad(deltas, (0, 1))
+            chunks.append(deltas / self.action_scale)
+        return torch.cat(chunks, dim=1)
 
 
     def forward(self, 
@@ -166,6 +214,9 @@ class DrivingAdaptor(nn.Module):
         logits: Optional[Tensor] = None
     ) -> Dict:
 
+        if self.use_diffusion:
+            return self._split_actions(self.action_expert.sample(features, self.action_mask))
+
         current_index = 0
         predictions = {}
         for i, input_type in enumerate(self.order):
@@ -185,25 +236,29 @@ class DrivingAdaptor(nn.Module):
     ) -> Dict[str, Tuple[Tensor, Tensor]]:
         label = example.driving_label
         assert label is not None
-        
-        if self.predict_route_as_wps:
-            label_route = label.path
-        else:
-            label_route = None
 
-        if self.speed_wps_mode == '2d':
-            label_speed_wps = label.waypoints[:, : self.future_waypoints + 1]
-        elif self.speed_wps_mode == '1d':
-            label_speed_wps = label.waypoints_1d
-        else:
-            label_speed_wps = None
+        labels = self._action_labels(label)
+        if self.use_diffusion:
+            actions = self._pack_actions(labels)
+            loss, clean = self.action_expert.training_loss(adaptor_features, actions, self.action_mask)
+            predictions = self._split_actions(clean)
+            losses = {}
+            current_index = 0
+            for name in self.order:
+                size = self.sizes[name]
+                error = loss[:, current_index:current_index + size].sum(-1)
+                losses[f'{name}_loss'] = (error, torch.ones_like(error, dtype=torch.long))
+                losses[f'{name}_prediction'] = predictions[name]
+                losses[f'{name}_label'] = labels[name]
+                current_index += size
+            return losses
 
         current_index = 0
         loss_dict = {}
         for i, input_type in enumerate(self.order):
             size = self.sizes[input_type]
             features_tmp = adaptor_features[:, current_index: current_index + size]
-            label = locals()[f'label_{input_type}']
+            label = labels[input_type]
 
             prediction = self.heads[input_type](features_tmp).cumsum(1)
             loss = F.smooth_l1_loss(prediction, label, reduction="none").sum(-1)

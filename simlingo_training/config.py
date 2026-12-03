@@ -36,6 +36,8 @@ class DrivingModelConfig:
     pct_start: float = 0.05
     speed_wps_mode: str = '2d'
     predict_route_as_wps: bool = True
+    use_diffusion_action_expert: bool = True
+    diffusion_steps: int = 10
 
     _target_: str = "simlingo_training.models.driving.DrivingModel"
 
@@ -146,6 +148,7 @@ class TrainConfig:
     val_every_n_epochs: int = 1
 
     checkpoint: Optional[str] = None
+    eval_mode: str = "Dreaming"
 
 
 def register_configs():
